@@ -20,6 +20,8 @@ MLFF consists of two main components:
 1. **Custom Bootloader**: A specialized bootloader that checks for update conditions during the ESP32 boot process and initiates flashing if required.
 2. **Update Utility**: A compact program (using only a 384KB partition) that reads `.bin` files from the SD card and writes them to the appropriate ESP32 partitions (e.g., firmware, filesystem, or custom data partitions). Unlike standard OTA updates, which require two copies of the firmware in flash for redundancy, MLFF's efficient design minimizes flash usage.
 
+MLFF also includes an ESP-IDF component in `components/mlff`. A host app can copy this folder into its own `components/` folder and call `mlff_update()` to update the `update` partition (and other partitions except `main`). The update app is a small wrapper that calls `mlff_update_main()` to update the `main` partition (and other partitions except `update`).
+
 To perform an update:
 
 1. Place your firmware or data partition `.bin` files in the `/sd/.bin` folder on an SD card.
@@ -89,7 +91,7 @@ The bootloader detects the `update` flag in the `system` namespace, locates the 
      - `sdcard_pins`: Set to `0x28262729` (hex), defining GPIO pins 40, 38, 39, 41 for MISO, MOSI, SCK, CS (in that order) for SD card initialization. Set `gpio_cs` (the last byte, CS) to `0` to select 1-bit SDMMC mode instead of SPI mode. In 1-bit SDMMC mode, `gpio_sck` maps to CLK, `gpio_mosi` maps to CMD and `gpio_miso` maps to D0.
 
   - **Pin limits for the esp32 target**:
-    - The default `sdcard_pins` value (`0x28262729`) has test pins for ESP32-S3 modules. On the classic ESP32, GPIO 34-39 are input-only and GPIO 40-41 do not exist. The host app writes the correct pins for the board to NVS before it starts an update.
+    - The default `sdcard_pins` value (`0x28262729`) has test pins for ESP32-S3 modules. On the classic ESP32, GPIO 34-39 are input-only and GPIO 40-41 do not exist. The host app passes the correct pins for the board to `mlff_update()`. That function writes them to NVS before it starts an update.
     - On ESP32-S3, the SDMMC signals can be routed to any free GPIO. The `gpio_sck` = CLK, `gpio_mosi` = CMD, `gpio_miso` = D0 mapping works there.
     - On the classic ESP32, the SDMMC peripheral uses fixed pins and does not support the GPIO matrix. Slot 1 (the slot used by MLFF) always uses CLK = GPIO14, CMD = GPIO15 and D0 = GPIO2. The driver ignores the `sdcard_pins` values for SDMMC on this target, so the SD card slot must be wired to those fixed pins. In SPI mode the `sdcard_pins` values from NVS are used as normal.
     - On classic ESP32, GPIO2 and GPIO15 are strapping pins. A pull-up on D0 (GPIO2) or CMD (GPIO15) can change the boot behavior of the chip. Check the ESP32 datasheet before you use them.
@@ -126,8 +128,39 @@ The bootloader detects the `update` flag in the `system` namespace, locates the 
    - If set to `1` (default in `nvs.csv`), it scans `/sd/.bin` for `.bin` files and flashes them to the corresponding partitions.
    - If set to `0` or unset, it boots the existing firmware.
 4. The update utility initializes the SD card using the GPIO pins specified in the `sdcard_pins` key. If `gpio_cs` is `0`, it uses 1-bit SDMMC mode with `gpio_sck` = CLK, `gpio_mosi` = CMD and `gpio_miso` = D0. Otherwise it uses SPI mode.
-5. To flash a `.bin` file for the `update` partition, use the main application to perform the update (see "File Naming and Partition Mapping" for details).
-6. After flashing, the bootloader resets the `update` flag in the `system` namespace to `0` and restarts the ESP32 with the new firmware.
+5. To flash a `.bin` file for the `update` partition, use the main application with the MLFF component (see "Using the MLFF Component").
+6. After flashing, the update app resets the `update` flag in the `system` namespace to `0` and restarts the ESP32 with the new firmware.
+
+## Using the MLFF Component
+
+When the bootloader starts an update, it starts the update app in the `update` partition. That app calls `mlff_update_main()`. It mounts the SD card with the pins in NVS, flashes all `.bin` files except `update*.bin`, clears the `update` flag, and restarts. Your main app cannot update the `update` partition while it is running.
+
+To update the `update` partition (or other partitions except `main`) from your main app:
+
+1. Copy the `components/mlff` folder into the `components/` folder of your ESP-IDF project.
+2. Add the component to your main component. In your `main/CMakeLists.txt`:
+
+   ```cmake
+   idf_component_register(SRCS "main.c"
+                       INCLUDE_DIRS "."
+                       REQUIRES mlff)
+   ```
+
+3. Mount your SD card at `/sd` as usual. The component needs an SD card file system at `/sd` with a `.bin` folder in its root.
+4. Put the `.bin` files you want to flash (for example `update.latest.bin`) in `/sd/.bin`.
+5. Call `mlff_update()` with the SD card pins:
+
+   ```c
+   #include "mlff.h"
+
+   // Call after the SD card is mounted at /sd.
+   // Set cs (gpio_cs) to 0 to use 1-bit SDMMC mode.
+   mlff_update(sd_cs, sd_miso, sd_mosi, sd_sck);
+   ```
+
+   The argument order is CS, MISO, MOSI, SCK. The function does not return. It writes the pins to NVS, sets the `update` flag in NVS to `1`, flashes every `.bin` file in `/sd/.bin` except `main*.bin`, and then restarts the ESP32. On the next boot, the bootloader starts the update app, and the update app flashes `main*.bin`.
+
+The component does not format the SD card. Do not use `main*.bin` files in the host app, because the host app skips them. The update app skips `update*.bin` files.
 
 ## File Naming and Partition Mapping
 
@@ -166,11 +199,11 @@ The bootloader detects the `update` flag in the `system` namespace, locates the 
   - For 1-bit SDMMC mode, set `gpio_cs` to `0` and check that `gpio_sck` is wired to CLK, `gpio_mosi` to CMD and `gpio_miso` to D0. For SPI mode, `gpio_cs` must not be `0`.
   - On the classic ESP32, SDMMC ignores the NVS pin values and always uses fixed pins: CLK = GPIO14, CMD = GPIO15, D0 = GPIO2. Wire the SD card slot to these pins. GPIO 34-39 are input-only, so they cannot be used for CLK or CMD (which need output) in SPI mode.
   - Add external 10 kOhm pull-ups to 3.3 V on CMD and D0. Missing pull-ups can make the mount fail or make the card unreliable.
-  - In SPI mode, check that the `sdcard_pins` value in NVS is right for your chip. The default value (GPIO 40, 38, 39, 41) is only a test value for ESP32-S3 and not for classic ESP32. The host app must write the board pins to NVS before an update.
+  - In SPI mode, check that the `sdcard_pins` value in NVS is right for your chip. The default value (GPIO 40, 38, 39, 41) is only a test value for ESP32-S3 and not for classic ESP32. The host app must pass the board pins to `mlff_update()` before an update.
   - Check the SD card slot wiring and GPIO pin compatibility with your ESP32 model.
 - **Flashing Errors**:
   - Check that the `.bin` file names (before the first `.`) match the partition names (`main`, `update`, or `storage`) in your partition table.
-  - For `update` partition flashing, ensure the update is initiated from the main application.
+  - For `update` partition flashing, call `mlff_update()` from the main application. The host app skips `main*.bin` files, and the update app skips `update*.bin` files.
   - Confirm the SD card is properly seated and readable by the ESP32.
 - **Device Doesn’t Boot**:
   - Re-flash the MLFF bootloader and utility using ESP-IDF.
