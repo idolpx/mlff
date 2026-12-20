@@ -34,7 +34,12 @@
 #include "sdmmc_cmd.h"
 #include "esp_partition.h"
 #include "nvs_flash.h"
+#include "mbedtls/version.h"
+#if MBEDTLS_VERSION_MAJOR >= 4
+#include "psa/crypto.h"
+#else
 #include "mbedtls/sha256.h"
+#endif
 
 
 nvs_handle_t _nvs_handle;
@@ -143,7 +148,12 @@ static esp_err_t get_file_sha256(FILE *file, size_t file_size, unsigned char *sh
     esp_err_t ret = ESP_OK;
     uint8_t *buffer = NULL;
     uint8_t stored_sha256[32];
+#if MBEDTLS_VERSION_MAJOR >= 4
+    psa_status_t psa_status;
+    psa_hash_operation_t sha256_ctx = PSA_HASH_OPERATION_INIT;
+#else
     mbedtls_sha256_context sha256_ctx;
+#endif
 
     if (compare_stored)
         file_size -= 32;
@@ -157,8 +167,23 @@ static esp_err_t get_file_sha256(FILE *file, size_t file_size, unsigned char *sh
     }
 
     // Initialize SHA256 context
+#if MBEDTLS_VERSION_MAJOR >= 4
+    psa_status = psa_crypto_init();
+    if (psa_status != PSA_SUCCESS) {
+        ESP_LOGE(TAG, "Failed to initialize PSA crypto: %d", (int)psa_status);
+        ret = ESP_FAIL;
+        goto cleanup;
+    }
+    psa_status = psa_hash_setup(&sha256_ctx, PSA_ALG_SHA_256);
+    if (psa_status != PSA_SUCCESS) {
+        ESP_LOGE(TAG, "Failed to start SHA256: %d", (int)psa_status);
+        ret = ESP_FAIL;
+        goto cleanup;
+    }
+#else
     mbedtls_sha256_init(&sha256_ctx);
     mbedtls_sha256_starts(&sha256_ctx, 0); // 0 for SHA256
+#endif
 
     // Update SHA256 context with file data
     rewind(file);
@@ -172,13 +197,34 @@ static esp_err_t get_file_sha256(FILE *file, size_t file_size, unsigned char *sh
             ret = ESP_FAIL;
             goto cleanup;
         }
+#if MBEDTLS_VERSION_MAJOR >= 4
+        psa_status = psa_hash_update(&sha256_ctx, buffer, bytes_read);
+        if (psa_status != PSA_SUCCESS) {
+            ESP_LOGE(TAG, "Failed to update SHA256: %d", (int)psa_status);
+            psa_hash_abort(&sha256_ctx);
+            ret = ESP_FAIL;
+            goto cleanup;
+        }
+#else
         mbedtls_sha256_update(&sha256_ctx, buffer, bytes_read);
+#endif
         total_read += bytes_read;
     }
 
     // Get SHA256 hash
+#if MBEDTLS_VERSION_MAJOR >= 4
+    size_t hash_len = 0;
+    psa_status = psa_hash_finish(&sha256_ctx, sha256, 32, &hash_len);
+    if (psa_status != PSA_SUCCESS || hash_len != 32) {
+        ESP_LOGE(TAG, "Failed to finish SHA256: %d", (int)psa_status);
+        psa_hash_abort(&sha256_ctx);
+        ret = ESP_FAIL;
+        goto cleanup;
+    }
+#else
     mbedtls_sha256_finish(&sha256_ctx, sha256);
     mbedtls_sha256_free(&sha256_ctx);
+#endif
 
     char sha256_str[65];
     sha256_to_string(sha256, sha256_str);
