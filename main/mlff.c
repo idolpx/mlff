@@ -28,9 +28,10 @@
 #include "esp_log.h"
 #include "esp_log_color.h"
 #include "esp_vfs_fat.h"
-//#include "driver/sdspi_host.h"
-//#include "driver/spi_common.h"
-//#include "sdmmc_cmd.h"
+#include "driver/sdspi_host.h"
+#include "driver/spi_common.h"
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
 #include "esp_partition.h"
 #include "nvs_flash.h"
 #include "mbedtls/sha256.h"
@@ -77,6 +78,22 @@ static esp_err_t mount_sdcard() {
         .max_files = 5,
         .allocation_unit_size = 16 * 1024
     };
+
+    if (sdcard_pins.gpio_cs == 0) {
+        // No CS pin: use 1-bit SDMMC mode (sck=CLK, mosi=CMD, miso=D0)
+        ESP_LOGI(TAG, "Using 1-bit SDMMC mode");
+
+        sdmmc_host_t host_config = SDMMC_HOST_DEFAULT();
+        host_config.flags = SDMMC_HOST_FLAG_1BIT;
+
+        sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+        slot_config.width = 1;
+        slot_config.clk = sdcard_pins.gpio_sck;
+        slot_config.cmd = sdcard_pins.gpio_mosi;
+        slot_config.d0 = sdcard_pins.gpio_miso;
+
+        return esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host_config, &slot_config, &mount_config, &sdcard_info);
+    }
 
     // Set up a configuration to the SD host interface
     sdmmc_host_t host_config = SDSPI_HOST_DEFAULT(); 

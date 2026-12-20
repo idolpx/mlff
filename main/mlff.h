@@ -42,7 +42,7 @@ typedef struct {
     uint8_t gpio_miso;
     uint8_t gpio_mosi;
     uint8_t gpio_sck;
-    uint8_t gpio_cs;
+    uint8_t gpio_cs; // 0 selects 1-bit SDMMC mode
 } sdcard_pins_t;
 
 static esp_err_t clear_nvs_update(void);
