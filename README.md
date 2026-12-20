@@ -27,7 +27,7 @@ To perform an update:
 3. Ensure the `update` flag in the `system` namespace of the ESP32's NVS is set to `1` (default in the provided `nvs.csv`).
 4. Reboot the ESP32 to trigger the bootloader and start the flashing process.
 
-The bootloader detects the `update` flag in the `system` namespace, locates the `.bin` files on the SD card, and flashes them to the designated partitions. The update utility initializes the SD card using GPIO pins specified in the `sdcard_pins` NVS key (default: `0x28262729` in hex, corresponding to GPIO pins 40, 38, 39, 41 for MISO, MOSI, SCK, CS). Once complete, the device restarts with the new firmware or data.
+The bootloader detects the `update` flag in the `system` namespace, locates the `.bin` files on the SD card, and flashes them to the designated partitions. The update utility initializes the SD card using GPIO pins specified in the `sdcard_pins` NVS key (default: `0x28262729` in hex, corresponding to GPIO pins 40, 38, 39, 41 for MISO, MOSI, SCK, CS). By default it uses SPI mode. If `gpio_cs` is `0`, it uses 1-bit SDMMC mode instead, and the pins map as `gpio_sck` = CLK, `gpio_mosi` = CMD and `gpio_miso` = D0. Once complete, the device restarts with the new firmware or data.
 
 ## Getting Started
 
@@ -86,7 +86,14 @@ The bootloader detects the `update` flag in the `system` namespace, locates the 
    - The provided `nvs.csv` file sets default values for the `system` namespace:
 
      - `update`: Set to `1` to enable updates by default.
-     - `sdcard_pins`: Set to `0x28262729` (hex), defining GPIO pins 40, 38, 39, 41 for MISO, MOSI, SCK, CS (in that order) for SD card initialization.
+     - `sdcard_pins`: Set to `0x28262729` (hex), defining GPIO pins 40, 38, 39, 41 for MISO, MOSI, SCK, CS (in that order) for SD card initialization. Set `gpio_cs` (the last byte, CS) to `0` to select 1-bit SDMMC mode instead of SPI mode. In 1-bit SDMMC mode, `gpio_sck` maps to CLK, `gpio_mosi` maps to CMD and `gpio_miso` maps to D0.
+
+  - **Pin limits for the esp32 target**:
+    - The default `sdcard_pins` value (`0x28262729`) has test pins for ESP32-S3 modules. On the classic ESP32, GPIO 34-39 are input-only and GPIO 40-41 do not exist. The host app writes the correct pins for the board to NVS before it starts an update.
+    - On ESP32-S3, the SDMMC signals can be routed to any free GPIO. The `gpio_sck` = CLK, `gpio_mosi` = CMD, `gpio_miso` = D0 mapping works there.
+    - On the classic ESP32, the SDMMC peripheral uses fixed pins and does not support the GPIO matrix. Slot 1 (the slot used by MLFF) always uses CLK = GPIO14, CMD = GPIO15 and D0 = GPIO2. The driver ignores the `sdcard_pins` values for SDMMC on this target, so the SD card slot must be wired to those fixed pins. In SPI mode the `sdcard_pins` values from NVS are used as normal.
+    - On classic ESP32, GPIO2 and GPIO15 are strapping pins. A pull-up on D0 (GPIO2) or CMD (GPIO15) can change the boot behavior of the chip. Check the ESP32 datasheet before you use them.
+    - Pull-ups: 1-bit SDMMC needs external 10 kOhm pull-ups to 3.3 V on CMD (`gpio_mosi`) and D0 (`gpio_miso`). CLK (`gpio_sck`) does not need a pull-up. The internal ESP32 pull-ups are too weak and MLFF does not enable them.
 
    - To apply these NVS settings, generate an NVS binary from the `nvs.csv` file and flash it to the NVS partition:
 
@@ -118,7 +125,7 @@ The bootloader detects the `update` flag in the `system` namespace, locates the 
 3. The bootloader checks the `update` flag in the `system` namespace:
    - If set to `1` (default in `nvs.csv`), it scans `/sd/.bin` for `.bin` files and flashes them to the corresponding partitions.
    - If set to `0` or unset, it boots the existing firmware.
-4. The update utility initializes the SD card using the GPIO pins specified in the `sdcard_pins` key.
+4. The update utility initializes the SD card using the GPIO pins specified in the `sdcard_pins` key. If `gpio_cs` is `0`, it uses 1-bit SDMMC mode with `gpio_sck` = CLK, `gpio_mosi` = CMD and `gpio_miso` = D0. Otherwise it uses SPI mode.
 5. To flash a `.bin` file for the `update` partition, use the main application to perform the update (see "File Naming and Partition Mapping" for details).
 6. After flashing, the bootloader resets the `update` flag in the `system` namespace to `0` and restarts the ESP32 with the new firmware.
 
@@ -156,6 +163,10 @@ The bootloader detects the `update` flag in the `system` namespace, locates the 
   - Ensure the SD card is formatted as FAT32 and the `.bin` files are in `/sd/.bin`.
 - **SD Card Initialization Fails**:
   - Confirm the `sdcard_pins` in the `system` namespace matches your hardware (default: `0x28262729` for GPIO 40, 38, 39, 41 for MISO, MOSI, SCK, CS).
+  - For 1-bit SDMMC mode, set `gpio_cs` to `0` and check that `gpio_sck` is wired to CLK, `gpio_mosi` to CMD and `gpio_miso` to D0. For SPI mode, `gpio_cs` must not be `0`.
+  - On the classic ESP32, SDMMC ignores the NVS pin values and always uses fixed pins: CLK = GPIO14, CMD = GPIO15, D0 = GPIO2. Wire the SD card slot to these pins. GPIO 34-39 are input-only, so they cannot be used for CLK or CMD (which need output) in SPI mode.
+  - Add external 10 kOhm pull-ups to 3.3 V on CMD and D0. Missing pull-ups can make the mount fail or make the card unreliable.
+  - In SPI mode, check that the `sdcard_pins` value in NVS is right for your chip. The default value (GPIO 40, 38, 39, 41) is only a test value for ESP32-S3 and not for classic ESP32. The host app must write the board pins to NVS before an update.
   - Check the SD card slot wiring and GPIO pin compatibility with your ESP32 model.
 - **Flashing Errors**:
   - Check that the `.bin` file names (before the first `.`) match the partition names (`main`, `update`, or `storage`) in your partition table.
