@@ -55,4 +55,16 @@ for target in $TARGETS; do
     done
 done
 
+echo "=== Building ESP32-S3 N32R16V octal flash bootloader ==="
+build_dir="$PWD/build/n32r16v"
+idf.py -B "$build_dir" -D IDF_TARGET=esp32s3 \
+    -D SDKCONFIG="$build_dir/sdkconfig" \
+    -D SDKCONFIG_DEFAULTS="$PWD/sdkconfig.n32r16v" bootloader
+
+for option in ESPTOOLPY_FLASHSIZE_32MB ESPTOOLPY_OCT_FLASH ESPTOOLPY_FLASHMODE_OPI \
+    ESPTOOLPY_FLASH_SAMPLE_MODE_DTR BOOTLOADER_CACHE_32BIT_ADDR_OCTAL_FLASH; do
+    grep -qx "CONFIG_${option}=y" "$build_dir/sdkconfig"
+done
+cp "$build_dir/bootloader/bootloader.bin" "$OUT_DIR/bootloader.esp32s3.n32r16v.bin"
+
 echo "Done. Binaries are in $OUT_DIR/."
